@@ -61,9 +61,7 @@ async function appMenu(extra = []) {
 
 /** Jahr, das beim Öffnen gezeigt wird: aktuelles Jahr, sonst das neueste mit Einträgen. */
 function startYear() {
-  const years = Q.years(true);
-  if (!years.length) return null;
-  // Immer das aktuelle Jahr – auch im Januar, wenn es noch leer ist (Plus legt dann den ersten Monat an)
+  // Immer das aktuelle Jahr – auch beim ersten Start oder im Januar, wenn es noch leer ist (Plus legt dann den ersten Monat an)
   return new Date().getFullYear();
 }
 
@@ -83,7 +81,8 @@ function yearScreen(year) {
     <main class="content">
       ${backupBanner()}
       ${next ? nextShiftCard(next, Shifts.label(next, now), Q.month(next.monthId), s.decimalHours) : ''}
-      ${!months.length ? emptyState(`Keine Monate in ${year}`, 'Tippe auf +, um einen Monat anzulegen.') : ''}
+      ${!months.length ? (state.months.length ? emptyState(`Keine Monate in ${year}`, 'Tippe auf +, um einen Monat anzulegen.')
+        : emptyState('Noch keine Einträge', 'Tippe unten auf +, um deinen ersten Monat anzulegen oder deinen Dienstplan einzufügen. Stundenlohn und Spritpauschale stellst du unter ⋯ → Einstellungen → Standardwerte ein. Neues iPhone? Unter Einstellungen Dropbox verbinden und wiederherstellen.')) : ''}
       ${months.map((m) => statsCard({
         title: Fmt.monthName(m.month),
         subtitle: (Months.hasCustomPeriod(m) ? Fmt.period(m) + ' · ' : '') + 'Stundenlohn ' + Fmt.money(Calc.cents(m.hourlyRate)),

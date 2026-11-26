@@ -337,7 +337,8 @@ export const Shifts = {
 
 const WHATSAPP_PREFIX = /^\[[^\]]{4,30}]\s*[^:]{1,40}:\s*/;
 // Text aus einem exportierten WhatsApp-Chat: "17.11.26, 14:03 - Chef: …"
-const WHATSAPP_EXPORT = /^\d{1,2}[./]\d{1,2}[./]\d{2,4},?\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AaPp]\.?\s?[Mm]\.?)?\s+[-–]\s+[^:]{1,40}:\s*/;
+// Name beginnt nie mit einer Ziffer – sonst würde "20.11.26 16:00 - 22:00 Kerim" als Chat-Kopf abgeschnitten
+const WHATSAPP_EXPORT = /^\d{1,2}[./]\d{1,2}[./]\d{2,4},?\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AaPp]\.?\s?[Mm]\.?)?\s+[-–]\s+[^:\d\s][^:]{0,39}:\s*/;
 // Uhrzeit: "16-2", "16:00-02:00", "16.00 – 2.00 Uhr", "16 bis 2", "16h-2h", "1600-0200"
 const TIME_RANGE = /(\d{1,2})(?:[:.]?(\d{2}))?\s*(?:Uhr|h(?![a-zäöüß]))?\s*(?:-|–|—|bis)\s*(\d{1,2})(?:[:.]?(\d{2}))?(?:\s*(?:Uhr|h(?![a-zäöüß])))?(?![\d.:/])/gi;
 // Datum: "20.11", "20.11.", "20.11.26", "20.11.2026"
@@ -369,15 +370,19 @@ const NOT_BEFORE = new Map([
   [TIME_RANGE, /[\d.:/]/], [DATE_RE, /[\d.]/], [DATE_SLASH, /[\d/]/], [DATE_NAME, /\d/], [DATE_ISO, /\d/], [EURO_AMOUNT, /[\d.,]/],
 ]);
 /** Alle Treffer, bei denen davor kein verbotenes Zeichen steht (wie Lookbehind) */
-function* matchesOf(re, s, bad = NOT_BEFORE.get(re)) {
+function* matchesOf(re, s, bad = NOT_BEFORE.get(re), reject = null) {
   const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g');
   let m;
   while ((m = g.exec(s))) {
-    if (bad && m.index > 0 && bad.test(s[m.index - 1])) { g.lastIndex = m.index + 1; continue; }
+    if ((bad && m.index > 0 && bad.test(s[m.index - 1])) || (reject && reject(m, s))) { g.lastIndex = m.index + 1; continue; }
     yield m;
     if (!m[0]) g.lastIndex++;
   }
 }
+// "23.11 - 16-22": "23.11 - 16" ist keine Uhrzeit, wenn direkt danach noch "-22" folgt (Datum ohne Punkt)
+const TIME_FOLLOWED_BY_RANGE = (m, s) => /^\s*(?:-|–|—|bis)\s*\d/i.test(s.slice(m.index + m[0].length));
+// Hinweise/Grüße sind keine Überschrift ("Bitte pünktlich sein", "Hallo zusammen, hier der Plan:")
+const HINT_LINE = /^(?:bitte|achtung|hinweis|info|wichtig|danke|hallo|hi|hey|servus|moin|guten|grüß|gruß|lg|vg|anbei|hier)\b|[!?:]\s*$/iu;
 function firstOf(re, s, bad) {
   for (const m of matchesOf(re, s, bad)) return m;
   return null;
@@ -445,13 +450,26 @@ export const RosterParser = {
     let currentActivity = '';
     // Block-Format: Uhrzeit und Betrag stehen in eigenen Zeilen unter dem Datum, die Namen darunter
     let pendingTime = null;
-    let pendingAmount = null;
+    let pendingAmount = null; // Betrag der Zeitzeile (gilt nur für diese Uhrzeit)
+    let blockAmount = null; // Betrag aus der Datumszeile oder vor der ersten Uhrzeit (gilt für den ganzen Block)
     let lastShiftLine = -10;
     let timeLine = -10;
+    let namesLine = -10; // letzte Namenszeile eines Blocks (Namen untereinander)
     let prevLine = -10;
-    const resetBlock = () => { pendingTime = null; pendingAmount = null; };
+    const resetBlock = () => { pendingTime = null; pendingAmount = null; blockAmount = null; };
     const nextLine = (i) => { for (let j = i + 1; j < lines.length; j++) if (lines[j]) return lines[j]; return ''; };
     // Datumszeile ohne Uhrzeit = Beginn eines Blocks
+    // Wörter, die im Text als Namen vorkommen (unter einer Zeitzeile oder neben dem eigenen Namen)
+    const nameWords = new Set();
+    const words = (l) => (l.match(/\p{L}[\p{L}'’.-]*/gu) || []).map((w) => foldName(w).toLowerCase());
+    lines.forEach((l, i) => {
+      if (!l) return;
+      const t = firstOf(TIME_RANGE, l);
+      const nl = nextLine(i);
+      if (t && !hasNames(removeRange(l, t)) && nl && !firstOf(TIME_RANGE, nl) && !findDate(nl, today)) words(nl).forEach((w) => nameWords.add(w));
+      if (hasName(l)) words(l).forEach((w) => nameWords.add(w));
+    });
+    const looksLikeNames = (l) => { const w = words(l); return w.length === 1 || w.every((x) => nameWords.has(x)); };
     const isBlockStart = (l) => !!l && !hasName(l) && !firstOf(TIME_RANGE, l) && (firstOf(DATE_ISO, l) || findDate(l, today)) != null;
 
     lines.forEach((line, idx) => {
@@ -467,7 +485,7 @@ export const RosterParser = {
         work = removeRange(line, iso);
       }
       let time = null;
-      for (const m of matchesOf(TIME_RANGE, work)) {
+      for (const m of matchesOf(TIME_RANGE, work, undefined, TIME_FOLLOWED_BY_RANGE)) {
         const r = parseRange(m);
         if (r) { time = { m, r }; break; }
       }
@@ -493,13 +511,13 @@ export const RosterParser = {
           currentDate = dateMatch.d;
           resetBlock();
           // Betrag in der Datumszeile ("So 22.11. +5€") gilt für den Block darunter
-          if (!time && amount != null) pendingAmount = amount;
+          if (!time && amount != null) blockAmount = amount;
         }
         if (time) {
           // Nur reine Zeitzeilen ("11-16 Uhr") gelten für den Block – nicht Zeilen mit anderen Namen
           if (!extraWords) {
             pendingTime = time.r;
-            pendingAmount = amount ?? pendingAmount;
+            pendingAmount = amount; // Betrag eines anderen Zeitfensters gilt nicht für das nächste
             timeLine = idx;
           }
           return;
@@ -510,18 +528,21 @@ export const RosterParser = {
           if (noName && lastShiftLine === idx - 1 && shifts.length && !shifts[shifts.length - 1].allowance) {
             shifts[shifts.length - 1].allowance = amount;
             lastShiftLine = idx;
-          } else pendingAmount = amount;
+          } else if (pendingTime == null) blockAmount = amount;
+          else pendingAmount = amount;
           return;
         }
         // Ohne eigenen Namen: Namenszeile direkt unter einer Schicht -> Gruppenplan, nicht vorauswählen
         if (noName && lastShiftLine === idx - 1) { looksOwn = false; return; }
         // Tätigkeit nur aus einer Überschrift: ganz oben oder direkt über einem Block (Datumszeile ohne Uhrzeit).
         // Namenszeilen anderer ("Fuat Enes" unter "18-23 Uhr") und Hinweise ("Bitte Ausweis mitnehmen") nicht.
-        if (LETTERS.test(line) && !/^\d/.test(line) && line.length <= 60) {
-          const top = !shifts.length && currentDate == null && pendingTime == null;
-          const namesOfBlock = pendingTime != null && before === timeLine;
+        if (LETTERS.test(line) && !/^\d/.test(line) && line.length <= 60 && !HINT_LINE.test(line)) {
+          // Ganz oben zählt nur die erste Zeile (darunter z. B. "Bitte Ausweis mitnehmen")
+          const top = !shifts.length && currentDate == null && pendingTime == null && !currentActivity;
+          const inNames = pendingTime != null && (before === timeLine || (before === namesLine && looksLikeNames(line)));
+          if (inNames) { namesLine = idx; return; }
           const underDate = pendingTime == null && before >= 0 && isBlockStart(lines[before]);
-          if (top || underDate || (!namesOfBlock && isBlockStart(nextLine(idx)))) { currentActivity = line; resetBlock(); }
+          if (top || underDate || isBlockStart(nextLine(idx))) { currentActivity = line; resetBlock(); }
         }
         return;
       }
@@ -529,15 +550,16 @@ export const RosterParser = {
       const date = dateMatch ? dateMatch.d : currentDate;
       if (dateMatch && !time) resetBlock();
       const range = time ? time.r : pendingTime;
+      if (!time && pendingTime != null) namesLine = idx; // eigener Name in der Namensliste eines Blocks
       if (!range || date == null) { unrecognized.push(line); return; }
       if (dateMatch) currentDate = date;
       const fromBlock = !time;
-      // Derselbe Dienst doppelt (z. B. Name in zwei Zeilen eines Blocks) nur einmal übernehmen
-      if (fromBlock && shifts.some((x) => x.date === date && x.startMinutes === range[0] && x.endMinutes === range[1])) return;
+      // Derselbe Dienst doppelt (Name in zwei Zeilen eines Blocks, Nachricht zweimal kopiert) nur einmal übernehmen
+      if (shifts.some((x) => x.date === date && x.startMinutes === range[0] && x.endMinutes === range[1])) return;
       if (noName && extraWords) looksOwn = false;
       shifts.push({
         date, startMinutes: range[0], endMinutes: range[1],
-        allowance: amount ?? (fromBlock ? pendingAmount ?? 0 : 0),
+        allowance: amount ?? (fromBlock ? pendingAmount ?? blockAmount ?? 0 : 0),
         activity: currentActivity, line,
       });
       lastShiftLine = idx;

@@ -8,6 +8,7 @@ const MAIN_FILE = '/Stundenwerk-Backup.json';
 const HISTORY_DIR = '/Verlauf';
 // Komprimierte Kopie, die beim Schließen der App gesendet wird, wenn die normale Datei dafür zu groß ist
 const QUICK_FILE = '/Stundenwerk-Nachtrag.json.gz';
+const KEEP_DIR = '/Vorher'; // Stände vor bewusstem Überschreiben/Wiederherstellen (wird nie aufgeräumt)
 const KEEPALIVE_MAX = 60000; // Browser senden nach dem Schließen nur kleine Anfragen (rund 64 KB) zu Ende
 
 let auth = null; // { refreshToken, accessToken, expiresAt, account }
@@ -154,9 +155,47 @@ async function uploadChecked(path, body) {
   if (meta.size !== body.byteLength) throw new Error('Dropbox hat die Datei unvollständig gespeichert – wird wiederholt.');
 }
 
+function stamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${today()}-${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
+}
+
+/**
+ * Vor dem bewussten Überschreiben (Wiederherstellen, „iPhone-Daten behalten“, „Trotzdem sichern“):
+ * der bisherige Stand in Dropbox wird beim nächsten Hochladen erst als Kopie im Ordner „Vorher“ aufgehoben.
+ * Sonst wären Hauptdatei UND heutige Tageskopie überschrieben und der alte Stand ganz weg.
+ */
+export async function keepBeforeOverwrite() {
+  status = { ...status, keepBefore: true };
+  await persist();
+}
+
+async function copyIfExists(from, to) {
+  try {
+    await apiJson('https://api.dropboxapi.com/2/files/copy_v2', { from_path: from, to_path: to, autorename: true });
+  } catch (e) {
+    if (e.status !== 409) throw e; // 409: Datei gibt es nicht -> nichts aufzuheben
+  }
+}
+
+async function keepPrevious() {
+  const st = stamp();
+  await copyIfExists(MAIN_FILE, `${KEEP_DIR}/Stundenwerk-vorher-${st}.json`);
+  if (status.hasQuick) await copyIfExists(QUICK_FILE, `${KEEP_DIR}/Stundenwerk-vorher-${st}.json.gz`);
+  status = { ...status, keepBefore: false };
+  await persist();
+}
+
+/** Stand dieses Geräts vor dem Wiederherstellen in „Vorher“ ablegen (damit auch er nicht verloren geht). */
+export async function keepLocalCopy(json) {
+  await uploadChecked(`${KEEP_DIR}/Stundenwerk-geraet-vorher-${stamp()}.json`, bytes(json));
+}
+
 /** Lädt das Backup hoch: Hauptdatei + eine Tageskopie im Ordner „Verlauf“. */
 export async function upload(json) {
   const body = bytes(json);
+  if (status.keepBefore) await keepPrevious(); // klappt das nicht, wird auch nicht überschrieben
   await uploadChecked(MAIN_FILE, body);
   await uploadChecked(`${HISTORY_DIR}/Stundenwerk-${today()}.json`, body);
 }
@@ -208,16 +247,6 @@ export async function remoteInfo() {
     throw err;
   }
   return { text, backup: b, months: b.months.length, entries: b.entries.length, createdAt: b.createdAt };
-}
-
-/** Unlesbare Hauptdatei vor dem Überschreiben als Kopie aufheben (nie etwas wegwerfen). */
-export async function keepUnreadableCopy() {
-  const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-');
-  try {
-    await apiJson('https://api.dropboxapi.com/2/files/copy_v2', { from_path: MAIN_FILE, to_path: `/Stundenwerk-Backup-unlesbar-${stamp}.json`, autorename: true });
-  } catch (e) {
-    if (e.status !== 409) throw e; // 409: Hauptdatei gibt es nicht (nur die Kopie vom Schließen war kaputt)
-  }
 }
 
 export async function download(path = MAIN_FILE) {
@@ -341,9 +370,14 @@ export function schedule(delay = 1000) {
 }
 
 /** force: auch sichern, wenn die Sicherung wegen weniger Einträge pausiert ist. */
+let againForce = false;
 export async function syncNow({ force = false } = {}) {
   clearTimeout(timer);
-  if (running) { again = true; return new Promise((r) => waiters.push(r)); }
+  if (running) {
+    again = true;
+    againForce = againForce || force; // „Trotzdem sichern“ während einer laufenden Sicherung nicht verlieren
+    return new Promise((r) => waiters.push(r));
+  }
   // Wird nicht gesichert -> Wartende (z. B. „Jetzt sichern“) trotzdem freigeben
   const skip = () => { again = false; finishWaiters(); };
   if (!connected() || !src) return skip();
@@ -389,12 +423,15 @@ export async function syncNow({ force = false } = {}) {
     await persist();
   }
   // Änderung während des Hochladens: gleich den neuesten Stand hinterherschicken
-  if (again && status.pending && connected()) {
+  if (again && (status.pending || againForce) && connected()) {
+    const f = againForce;
     again = false;
-    syncNow();
+    againForce = false;
+    syncNow({ force: f });
     return;
   }
   again = false;
+  againForce = false;
   finishWaiters();
 }
 
@@ -409,7 +446,7 @@ export async function setBaseline(entries) {
  * noch zu Ende, wenn die App schon weg ist. Ohne Vorab-Anfrage (Dropbox-„CORS-Hack“), sonst klappt keepalive nicht.
  */
 function quickUpload() {
-  if (!connected() || !status.pending || status.blocked || running || !src) return;
+  if (!connected() || !status.pending || status.blocked || status.keepBefore || running || !src) return;
   if (!auth.accessToken || Date.now() > auth.expiresAt - 60000) return; // Anmeldung müsste erst erneuert werden
   const data = src.data();
   if (shrinkProblem(data.entries.length)) return;

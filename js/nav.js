@@ -42,7 +42,8 @@ export function back(parent = '', n = 1) {
   if (idx() >= n) history.go(-n);
   else {
     history.replaceState({ idx: 0 }, '', '#/' + parent);
-    fire();
+    // erst nach dem laufenden Zeichnen – sonst überschreibt es die Knöpfe der neuen Seite (⋯ ginge nicht)
+    setTimeout(fire, 0);
   }
 }
 

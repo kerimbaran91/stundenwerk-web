@@ -1,5 +1,5 @@
 // Speicher im Browser (IndexedDB). Alle Daten liegen nur auf dem Gerät – Sicherung über Dropbox / Dateien.
-import { Months, normalizeExportConfig, defaultExportConfig, ymd } from './core.js';
+import { Months, normalizeExportConfig, defaultExportConfig, ymd, epochDay, daysInMonth } from './core.js';
 
 const DB_NAME = 'stundenwerk';
 const STORE = 'kv';
@@ -275,6 +275,35 @@ export async function saveExportConfig(cfg) {
 }
 
 /** Schichten aus dem Dienstplan eintragen; fehlende Monate werden angelegt. */
+/** Tag um n Monate verschieben (31. -> letzter Tag, wenn der Monat kürzer ist). */
+function addMonths(day, n) {
+  const { y, m, d } = ymd(day);
+  const k = y * 12 + (m - 1) + n;
+  const ny = Math.floor(k / 12), nm = (k % 12) + 1;
+  return epochDay(ny, nm, Math.min(d, daysInMonth(ny, nm)));
+}
+
+/**
+ * Monat für eine neue Schicht. Nutzt der nächstgelegene Monat einen eigenen Abrechnungszeitraum (z. B. 26.10.–25.11.),
+ * bekommt der neue Monat denselben Rhythmus (26.11.–25.12. = Dezember) – sonst gäbe es einen zweiten „November“.
+ */
+function periodFor(date) {
+  const { y, m } = ymd(date);
+  const custom = state.months.filter((x) => Months.hasCustomPeriod(x));
+  const plain = { y, m, start: null, end: null };
+  if (!custom.length) return plain;
+  const key = (yy, mm) => yy * 12 + mm;
+  const ref = custom.sort((a, b) => Math.abs(key(a.year, a.month) - key(y, m)) - Math.abs(key(b.year, b.month) - key(y, m)))[0];
+  for (let k = key(y, m) - 1; k <= key(y, m) + 1; k++) {
+    const yy = Math.floor((k - 1) / 12), mm = ((k - 1) % 12) + 1;
+    const shift = k - key(ref.year, ref.month);
+    const start = addMonths(ref.periodStart, shift);
+    const end = addMonths(ref.periodEnd + 1, shift) - 1;
+    if (date >= start && date <= end && !state.months.some((x) => x.year === yy && x.month === mm)) return { y: yy, m: mm, start, end };
+  }
+  return plain;
+}
+
 export async function importShifts(shifts) {
   const latest = Q.latestMonth();
   const profile = Q.profile();
@@ -284,11 +313,11 @@ export async function importShifts(shifts) {
       .filter((m) => Months.contains(m, s.date))
       .sort((a, b) => Number(Months.hasCustomPeriod(b)) - Number(Months.hasCustomPeriod(a)))[0];
     if (!month) {
-      const { y, m } = ymd(s.date);
+      const { y, m, start, end } = periodFor(s.date);
       month = {
         id: nextId(state.months), year: y, month: m,
         hourlyRate: profile?.hourlyRate > 0 ? profile.hourlyRate : latest?.hourlyRate ?? 0,
-        profileId: latest?.profileId ?? profile?.id ?? null, periodStart: null, periodEnd: null,
+        profileId: latest?.profileId ?? profile?.id ?? null, periodStart: start, periodEnd: end,
       };
       state.months.push(month);
       created++;
@@ -310,6 +339,7 @@ export async function replaceAll(b) {
   state.months = b.months;
   state.entries = b.entries;
   if (b.exportConfig) state.exportConfig = normalizeExportConfig(b.exportConfig);
+  if (b.androidSettings) state.settings.androidSettings = b.androidSettings;
   if (b.settings) {
     for (const k of ['rosterNames', 'decimalHours', 'newestFirst', 'theme', 'monthColumns']) {
       if (k in b.settings) state.settings[k] = b.settings[k];

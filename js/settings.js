@@ -31,7 +31,8 @@ function ago(ts) {
   if (min < 60) return `vor ${min} Min.`;
   const d = new Date(ts);
   const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  const days = Math.floor((new Date().setHours(0, 0, 0, 0) - new Date(ts).setHours(0, 0, 0, 0)) / 86400000);
+  // gerundet statt abgerundet: ein Tag der Zeitumstellung hat 23 bzw. 25 Stunden
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(ts).setHours(0, 0, 0, 0)) / 86400000);
   if (days === 0) return `heute ${time}`;
   if (days === 1) return `gestern ${time}`;
   return `vor ${days} Tagen`;
@@ -117,7 +118,8 @@ document.addEventListener('click', async (ev) => {
       await Dropbox.syncNow();
       toast(Dropbox.getStatus().pending ? 'Sicherung fehlgeschlagen – bitte Netz prüfen' : 'In Dropbox gesichert');
     } else if (b.dataset.banner === 'dbxforce') {
-      if (await confirmDialog('Trotzdem sichern?', 'Das Backup in Dropbox wird mit dem jetzigen Stand überschrieben. Ältere Tageskopien im Verlauf bleiben erhalten.', 'Sichern', true)) {
+      if (await confirmDialog('Trotzdem sichern?', 'Das Backup in Dropbox wird mit dem jetzigen Stand überschrieben. Der bisherige Stand bleibt als Kopie im Dropbox-Ordner „Vorher“ erhalten.', 'Sichern', true)) {
+        await Dropbox.keepBeforeOverwrite();
         await Dropbox.syncNow({ force: true });
         toast(Dropbox.getStatus().pending ? 'Sicherung fehlgeschlagen' : 'In Dropbox gesichert');
       }
@@ -361,7 +363,8 @@ export function settingsScreen(root) {
       const st = Dropbox.getStatus();
       if (st.blocked === 'newDevice') return decideAfterConnect();
       if (st.blocked === 'shrink') {
-        if (!(await confirmDialog('Trotzdem sichern?', `Auf dem iPhone sind ${st.blockInfo?.now} Tage, im letzten Backup ${st.blockInfo?.last}. Das Backup wird überschrieben (ältere Tageskopien bleiben).`, 'Sichern', true))) return;
+        if (!(await confirmDialog('Trotzdem sichern?', `Auf dem iPhone sind ${st.blockInfo?.now} Tage, im letzten Backup ${st.blockInfo?.last}. Das Backup wird überschrieben (der bisherige Stand bleibt als Kopie im Ordner „Vorher“).`, 'Sichern', true))) return;
+        await Dropbox.keepBeforeOverwrite();
         await Dropbox.syncNow({ force: true });
       } else await Dropbox.syncNow();
       toast(Dropbox.getStatus().pending ? 'Sicherung fehlgeschlagen – bitte Netz prüfen' : 'In Dropbox gesichert');
@@ -415,15 +418,10 @@ async function decideAfterConnect() {
     }
     // Datei kaputt oder von einer neueren App-Version: sonst bliebe die Sicherung für immer pausiert
     const ok = await confirmDialog('Backup in Dropbox nicht lesbar',
-      `Die Datei in Dropbox ist beschädigt oder stammt von einer neueren App-Version. Mit den ${state.entries.length} Tagen von diesem iPhone neu sichern? Die alte Datei bleibt als Kopie in Dropbox erhalten, die Tageskopien im Verlauf auch.`,
+      `Die Datei in Dropbox ist beschädigt oder stammt von einer neueren App-Version. Mit den ${state.entries.length} Tagen von diesem iPhone neu sichern? Die alte Datei bleibt als Kopie im Dropbox-Ordner „Vorher“ erhalten, die Tageskopien im Verlauf auch.`,
       'Neu sichern');
     if (!ok) return;
-    try {
-      await Dropbox.keepUnreadableCopy();
-    } catch {
-      toast('Dropbox nicht erreichbar – bitte später nochmal', 4000);
-      return;
-    }
+    await Dropbox.keepBeforeOverwrite();
     await Dropbox.setBaseline(null);
     await Dropbox.syncNow({ force: true });
     return;
@@ -432,7 +430,13 @@ async function decideAfterConnect() {
   // Ohne Frage nur sichern, wenn wirklich alle Tage aus dem Backup auch auf diesem iPhone sind
   const key = (e) => [e.date, e.startMinutes, e.endMinutes, e.breakMinutes || 0, e.allowance || 0, (e.activity || '').trim()].join('|');
   const have = new Set(state.entries.map(key));
-  const contained = !!info && info.backup.entries.every((e) => have.has(key(e)));
+  // Auch Monate (mit Stundenlohn) und den Namen fürs PDF vergleichen – sonst gingen sie still verloren,
+  // z. B. bei einem Backup, das nur Monate und Einstellungen, aber noch keine Tage enthält
+  const mkey = (m) => [m.year, m.month, m.hourlyRate || 0].join('|');
+  const haveM = new Set(state.months.map(mkey));
+  const rEmp = (info?.backup.exportConfig?.employee || '').trim();
+  const contained = !!info && info.backup.entries.every((e) => have.has(key(e))) && info.backup.months.every((m) => haveM.has(mkey(m)))
+    && (!rEmp || rEmp === (state.exportConfig?.employee || '').trim());
   if (!info || contained) {
     await Dropbox.setBaseline(info ? info.entries : null);
     await Dropbox.syncNow({ force: true });
@@ -452,17 +456,31 @@ async function decideAfterConnect() {
     });
   }
   if (choice === 'restore') {
+    if (!(await keepDeviceCopy())) return decideAfterConnect();
     await Dropbox.setBaseline(info.entries);
     await replaceAll(info.backup);
     toast('Backup wiederhergestellt');
     setTimeout(() => go('', { replace: true }), 300);
   } else {
-    if (!(await confirmDialog('iPhone-Daten behalten?', `Das Backup in Dropbox (${info.entries} Tage) wird mit den ${local} Tagen von diesem iPhone überschrieben. Ältere Tageskopien im Verlauf bleiben erhalten.`, 'Überschreiben', true))) {
+    if (!(await confirmDialog('iPhone-Daten behalten?', `Das Backup in Dropbox (${info.entries} Tage) wird mit den ${local} Tagen von diesem iPhone überschrieben. Der bisherige Stand bleibt als Kopie im Dropbox-Ordner „Vorher“ erhalten.`, 'Überschreiben', true))) {
       return decideAfterConnect();
     }
+    await Dropbox.keepBeforeOverwrite();
     await Dropbox.setBaseline(null);
     await Dropbox.syncNow({ force: true });
   }
+}
+
+/** Vor dem Ersetzen: Daten dieses Geräts als Kopie in Dropbox ablegen. false = abgebrochen. */
+async function keepDeviceCopy() {
+  if (!state.entries.length && !state.months.length) return true;
+  if (Dropbox.connected()) {
+    try {
+      await Dropbox.keepLocalCopy(backupTo(state, { compact: true }));
+      return true;
+    } catch {}
+  }
+  return confirmDialog('Ohne Sicherheitskopie?', `Die ${state.entries.length} Tage auf diesem Gerät konnten nicht vorher in Dropbox gesichert werden${Dropbox.connected() ? ' (kein Netz?)' : ' (Dropbox nicht verbunden)'}. Trotzdem ersetzen? Tipp: vorher „In Dateien sichern“.`, 'Trotzdem ersetzen', true);
 }
 
 async function restore(text, source) {
@@ -475,6 +493,8 @@ async function restore(text, source) {
     true,
   );
   if (!ok) return;
+  if (!(await keepDeviceCopy())) return;
+  await Dropbox.keepBeforeOverwrite(); // bisheriger Dropbox-Stand bleibt als Kopie
   await Dropbox.setBaseline(b.entries.length); // bewusst wiederhergestellt -> neuer Vergleichswert
   await replaceAll(b);
   toast('Backup wiederhergestellt');

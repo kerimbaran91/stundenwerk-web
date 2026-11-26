@@ -323,5 +323,24 @@ check('umlaute bleiben', backupFrom(backupTo({ ...big, entries: [{ ...entries[0]
   check('F9 kaputte einstellungen', [broken.heading, broken.employee, broken.columns.find((c) => c.id === 'DATE').customTitle, broken.columns.length], ['Stundenerfassung', '', '', defaultExportConfig().columns.length]);
 }
 
+// --- 1.4.7: zweite Prüfung
+{
+  const t = D(2026, 11, 13);
+  const P = (txt, n = ['Kerim']) => RosterParser.parse(txt, n, t).shifts.map((x) => [x.date, x.startMinutes, x.endMinutes, x.allowance, x.activity]);
+  check('namen untereinander', P('Fußball Regensburg\nSa 21.11.\n18-23 Uhr\nFuat\nEnes\nSo 22.11.\n10-15 Uhr\nKerim')[0][4], 'Fußball Regensburg');
+  check('namen untereinander mit eigenem', P('Fußball Regensburg\nSa 21.11.\n18-23 Uhr\nFuat\nKerim\nEnes\nSo 22.11.\n10-15 Uhr\nKerim').map((x) => x[4]), ['Fußball Regensburg', 'Fußball Regensburg']);
+  check('ueberschrift nach namensliste', P('Fußball\nSa 21.11.\n18-23 Uhr\nFuat\nKonzert Landshut\nSo 22.11.\n10-15 Uhr\nKerim')[0][4], 'Konzert Landshut');
+  check('fremder sprit nicht uebernehmen', P('Objekt\nSo 22.11.\n06-14 Uhr +5€\nFuat\n14-22 Uhr\nKerim')[0][3], 0);
+  check('fremder sprit eigene zeile', P('Objekt\nSo 22.11.\n06-14 Uhr\n5€\nFuat\n14-22 Uhr\nKerim')[0][3], 0);
+  check('sprit vor zeitzeile', P('So 22.11.\n5€ extra\n10-15 Uhr\nKerim')[0][3], 5);
+  check('sprit datumszeile fuer alle zeiten', P('So 22.11. +5€\n06-14 Uhr\nFuat\n14-22 Uhr\nKerim')[0][3], 5);
+  check('datum ohne punkt mit bindestrich', P('Dienstplan ab 23.11.\nMo 23.11 - 16-22 Kerim\nDi 24.11 - 16-22 Kerim').map((x) => [x[0], x[1], x[2]]), [[D(2026, 11, 23), 960, 1320], [D(2026, 11, 24), 960, 1320]]);
+  check('16.00-22.00 bleibt uhrzeit', P('23.11. 16.00-22.00 Kerim').map((x) => [x[1], x[2]]), [[960, 1320]]);
+  check('zeile mit jahr kein chat-kopf', P('20.11.26 16:00 - 22:00 Kerim').map((x) => [x[0], x[1]]), [[D(2026, 11, 20), 960]]);
+  check('chat-kopf weiter erkannt', P('17.11.26, 14:03 - Fuat: 20.11. 16-22 Kerim').map((x) => x[0]), [D(2026, 11, 20)]);
+  check('doppelte zeile einmal', P('Mo 23.11. 16-2 Kerim\nMo 23.11. 16-2 Kerim').length, 1);
+  check('nur erste zeile oben', P('Objekt Nord\nBitte Ausweis mitnehmen\nMo 23.11. 16-2 Kerim')[0][4], 'Objekt Nord');
+}
+
 if (failures) { console.log(`${failures} Prüfung(en) fehlgeschlagen`); process.exit(1); }
 console.log('Alle Prüfungen bestanden');

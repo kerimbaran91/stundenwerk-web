@@ -42,6 +42,8 @@ export function backupTo(data, { compact = false } = {}) {
     ...snap,
     exportConfig: data.exportConfig,
     webSettings: settings,
+    // Einstellungen der Android-App unverändert mitnehmen (sonst gingen sie beim Weg über das iPhone verloren)
+    ...(data.settings?.androidSettings && typeof data.settings.androidSettings === 'object' ? { settings: data.settings.androidSettings } : {}),
   }, null, compact ? 0 : 2);
 }
 
@@ -85,5 +87,6 @@ export function backupFrom(text) {
   });
   const exportConfig = o.exportConfig && typeof o.exportConfig === 'object' ? normalizeExportConfig(o.exportConfig) : null;
   const settings = o.webSettings && typeof o.webSettings === 'object' ? o.webSettings : null;
-  return { profiles, months, entries, exportConfig, settings, createdAt: num(o.createdAt) };
+  const androidSettings = o.settings && typeof o.settings === 'object' && !Array.isArray(o.settings) ? o.settings : null;
+  return { profiles, months, entries, exportConfig, settings, androidSettings, createdAt: num(o.createdAt) };
 }

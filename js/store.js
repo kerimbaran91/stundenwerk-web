@@ -1,10 +1,12 @@
 // Speicher im Browser (IndexedDB). Alle Daten liegen nur auf dem Gerät – Sicherung über Dropbox / Dateien.
-import { Months, normalizeExportConfig, defaultExportConfig, ymd, epochDay, daysInMonth } from './core.js';
+import { Months, Calc, normalizeExportConfig, defaultExportConfig, ymd, epochDay, daysInMonth, emptyPayments, normalizePayments, ymKey, Payments, todayDay } from './core.js';
+import { NS } from './config.js';
 
-const DB_NAME = 'stundenwerk';
+// Test-Version (…/test/) hat einen eigenen Speicher und berührt die echten Daten nie
+const DB_NAME = NS;
 const STORE = 'kv';
 let dbPromise = null;
-const EMERGENCY_KEY = 'stundenwerk-notkopie';
+const EMERGENCY_KEY = NS + '-notkopie';
 
 function db() {
   if (!dbPromise) {
@@ -113,21 +115,24 @@ export const state = {
   entries: [],
   exportConfig: defaultExportConfig(),
   settings: defaultSettings(),
+  /** Zahlungen – eigener Speicherplatz (Schlüssel "payments"), die übrigen Daten bleiben unverändert */
+  payments: emptyPayments(),
 };
 
 const listeners = new Set();
 export function onChange(fn) { listeners.add(fn); }
 
 export async function load() {
-  let data, settings;
+  let data, settings, payments;
   const em = readEmergency();
   try {
     data = await kvGet('data');
     settings = await kvGet('settings');
+    payments = await kvGet('payments');
   } catch (e) {
     // Hauptspeicher geht gar nicht – mit der Notkopie weiterarbeiten (falls vorhanden)
     if (!em) throw e;
-    applyLoaded(em.data, em.settings);
+    applyLoaded(em.data, em.settings, em.payments);
     saveProblem = 'emergency';
     return;
   }
@@ -135,18 +140,21 @@ export async function load() {
   if (em && (em.settings.lastChangeAt || 0) >= (settings?.lastChangeAt || 0)) {
     data = em.data;
     settings = em.settings;
+    if (em.payments) payments = em.payments;
     try {
       await kvSet('data', data);
       await kvSet('settings', settings);
+      if (em.payments) await kvSet('payments', em.payments);
       clearEmergency();
     } catch {}
   } else if (em) clearEmergency();
-  applyLoaded(data, settings);
+  applyLoaded(data, settings, payments);
   // Bittet iOS/Browser, die Daten nicht automatisch zu löschen
   try { await navigator.storage?.persist?.(); } catch {}
 }
 
-function applyLoaded(data, settings) {
+function applyLoaded(data, settings, payments) {
+  state.payments = normalizePayments(payments);
   if (data) {
     state.profiles = data.profiles || [];
     state.months = data.months || [];
@@ -168,11 +176,12 @@ export async function save(dataChanged = true) {
   try {
     await kvSet('data', data);
     await kvSet('settings', state.settings);
+    await kvSet('payments', state.payments);
     if (saveProblem === 'emergency') clearEmergency();
     saveProblem = null;
   } catch (e) {
     // Hauptspeicher ausgefallen (bekanntes iPhone-Problem): Notkopie anlegen, Dropbox sichert trotzdem
-    saveProblem = writeEmergency({ data, settings: state.settings, at: Date.now() }) ? 'emergency' : 'lost';
+    saveProblem = writeEmergency({ data, settings: state.settings, payments: state.payments, at: Date.now() }) ? 'emergency' : 'lost';
     for (const fn of errorListeners) fn(saveProblem);
   }
   for (const fn of listeners) fn(dataChanged);
@@ -340,10 +349,54 @@ export async function replaceAll(b) {
   state.entries = b.entries;
   if (b.exportConfig) state.exportConfig = normalizeExportConfig(b.exportConfig);
   if (b.androidSettings) state.settings.androidSettings = b.androidSettings;
+  // Zahlungen nur ersetzen, wenn das Backup welche enthält (ältere Backups haben keine – dann bleiben sie)
+  if (b.payments) state.payments = normalizePayments(b.payments);
   if (b.settings) {
     for (const k of ['rosterNames', 'decimalHours', 'newestFirst', 'theme', 'monthColumns']) {
       if (k in b.settings) state.settings[k] = b.settings[k];
     }
   }
   await save();
+}
+
+// ------------------------------------------------------------------ Zahlungen
+
+/** Soll je Monat (Lohn + Sprit) – nur gelesen aus Monaten und Tagen. Map "YYYY-MM" -> { cents, lastDay } */
+export function dueMap() {
+  const due = new Map();
+  for (const m of state.months) {
+    const k = ymKey(m.year, m.month);
+    const st = Calc.monthStats(m, state.entries.filter((e) => e.monthId === m.id), state.profiles.find((p) => p.id === m.profileId) || state.profiles[0]);
+    const cur = due.get(k) || { cents: 0, lastDay: 0 };
+    due.set(k, { cents: cur.cents + st.totalCents, lastDay: Math.max(cur.lastDay, Months.lastDay(m)) });
+  }
+  return due;
+}
+
+export function payResult(exclude = null) {
+  return Payments.compute(dueMap(), state.payments, todayDay(), exclude);
+}
+
+async function savePayments(next) {
+  state.payments = normalizePayments(next);
+  await save();
+}
+
+export async function savePayment(p) {
+  const d = state.payments;
+  const items = d.items.some((x) => x.id === p.id)
+    ? d.items.map((x) => (x.id === p.id ? p : x))
+    : [...d.items, { ...p, id: d.items.reduce((a, x) => Math.max(a, x.id), 0) + 1 }];
+  await savePayments({ ...d, items });
+}
+export async function deletePayment(id) {
+  await savePayments({ ...state.payments, items: state.payments.items.filter((x) => x.id !== id) });
+}
+export async function setPaidUntil(k) {
+  await savePayments({ ...state.payments, paidUntil: k, asked: true });
+}
+export async function setMarked(k, paid) {
+  const set = new Set(state.payments.marked);
+  if (paid) set.add(k); else set.delete(k);
+  await savePayments({ ...state.payments, marked: [...set] });
 }

@@ -1,5 +1,5 @@
 // Backup im selben JSON-Format wie die Android-App (Version 2) – Dateien sind in beide Richtungen austauschbar.
-import { normalizeExportConfig } from './core.js';
+import { normalizeExportConfig, normalizePayments } from './core.js';
 
 export const BACKUP_VERSION = 2;
 
@@ -44,6 +44,8 @@ export function backupTo(data, { compact = false } = {}) {
     webSettings: settings,
     // Einstellungen der Android-App unverändert mitnehmen (sonst gingen sie beim Weg über das iPhone verloren)
     ...(data.settings?.androidSettings && typeof data.settings.androidSettings === 'object' ? { settings: data.settings.androidSettings } : {}),
+    // Zahlungen (gleiches Format wie Android). Ältere App-Versionen ignorieren dieses Feld.
+    ...(data.payments ? { payments: normalizePayments(data.payments) } : {}),
   }, null, compact ? 0 : 2);
 }
 
@@ -54,7 +56,8 @@ export function backupTo(data, { compact = false } = {}) {
 export function verifyBackup(text, data) {
   const back = backupFrom(text);
   const want = snapshot(data);
-  const same = JSON.stringify([back.profiles, back.months, back.entries]) === JSON.stringify([want.profiles, want.months, want.entries]);
+  const wantPay = data.payments ? normalizePayments(data.payments) : null;
+  const same = JSON.stringify([back.profiles, back.months, back.entries, back.payments]) === JSON.stringify([want.profiles, want.months, want.entries, wantPay]);
   if (!same) throw new Error('Backup-Prüfung fehlgeschlagen – es wurde nichts überschrieben.');
   return { months: back.months.length, entries: back.entries.length };
 }
@@ -88,5 +91,7 @@ export function backupFrom(text) {
   const exportConfig = o.exportConfig && typeof o.exportConfig === 'object' ? normalizeExportConfig(o.exportConfig) : null;
   const settings = o.webSettings && typeof o.webSettings === 'object' ? o.webSettings : null;
   const androidSettings = o.settings && typeof o.settings === 'object' && !Array.isArray(o.settings) ? o.settings : null;
-  return { profiles, months, entries, exportConfig, settings, androidSettings, createdAt: num(o.createdAt) };
+  // null = Backup ohne Zahlungen (älter) – vorhandene Zahlungen bleiben dann beim Wiederherstellen erhalten
+  const payments = o.payments && typeof o.payments === 'object' ? normalizePayments(o.payments) : null;
+  return { profiles, months, entries, exportConfig, settings, androidSettings, payments, createdAt: num(o.createdAt) };
 }

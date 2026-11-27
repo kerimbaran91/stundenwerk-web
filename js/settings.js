@@ -6,6 +6,7 @@ import { esc, icon, topbar, confirmDialog, dialog, toast, actionSheet } from './
 import { back, go } from './nav.js';
 import { download } from './export.js';
 import { APP_VERSION } from './config.js';
+import { startPointSheet, startPointText } from './payments.js';
 
 // ------------------------------------------------------------------ Backup allgemein
 
@@ -212,6 +213,12 @@ export function settingsScreen(root) {
     ${topbar({ title: 'Einstellungen', back: true })}
     <main class="content form">
       <section class="card">
+        <h3>Zahlungen</h3>
+        <div class="small" id="pay-start">${esc(startPointText())}</div>
+        <div class="btn-list"><button class="btn outline" data-act="paystart">Startpunkt ändern</button></div>
+      </section>
+
+      <section class="card">
         <h3>Dienstplan</h3>
         <label class="field"><span>Dein Name im Dienstplan</span><input id="s-names" value="${esc(s.rosterNames)}" placeholder="z. B. Max – mehrere mit Komma: Max, Max M." autocomplete="off"></label>
         <div class="help">So wie du im WhatsApp-Dienstplan stehst. Groß-/Kleinschreibung egal.</div>
@@ -343,6 +350,11 @@ export function settingsScreen(root) {
 
   return {
     back: () => back(''),
+    async paystart() {
+      await startPointSheet();
+      const el = root.querySelector('#pay-start');
+      if (el) el.textContent = startPointText();
+    },
     filebackup: () => fileBackupAction(),
     filerestore: () => $('file-in').click(),
     async dbxconnect() {
@@ -435,8 +447,13 @@ async function decideAfterConnect() {
   const mkey = (m) => [m.year, m.month, m.hourlyRate || 0].join('|');
   const haveM = new Set(state.months.map(mkey));
   const rEmp = (info?.backup.exportConfig?.employee || '').trim();
+  // Zahlungen, die nur in Dropbox stehen, dürfen auch nicht still verloren gehen
+  const pkey = (p) => [p.date, p.amountCents, p.target || ''].join('|');
+  const haveP = new Set(state.payments.items.map(pkey));
+  const rPay = info?.backup.payments;
+  const payContained = !rPay || (rPay.items.every((p) => haveP.has(pkey(p))) && (!rPay.asked || state.payments.asked));
   const contained = !!info && info.backup.entries.every((e) => have.has(key(e))) && info.backup.months.every((m) => haveM.has(mkey(m)))
-    && (!rEmp || rEmp === (state.exportConfig?.employee || '').trim());
+    && (!rEmp || rEmp === (state.exportConfig?.employee || '').trim()) && payContained;
   if (!info || contained) {
     await Dropbox.setBaseline(info ? info.entries : null);
     await Dropbox.syncNow({ force: true });

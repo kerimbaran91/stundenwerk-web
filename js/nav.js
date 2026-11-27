@@ -9,6 +9,8 @@ const scrolls = new Map();
 const idx = () => history.state?.idx ?? 0;
 
 export function setRenderer(fn) { renderFn = fn; }
+/** Aktuelle Seite neu zeichnen (z. B. nach einer Änderung im Auswahlmenü). */
+export function refresh() { renderFn(); }
 
 /** Zeigt die Seite zur aktuellen Adresse (nur wenn sie sich geändert hat). */
 function fire() {

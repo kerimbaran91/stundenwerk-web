@@ -630,6 +630,8 @@ export function defaultExportConfig() {
     signSiteOn: false, signSite: 'Unterschrift Einsatzstelle', highlightWeekends: true,
     // Summenzeile: Verdienst bzw. Sprit unten anzeigen – standardmäßig aus (Gesamt bleibt immer)
     totalWageOn: false, totalAllowanceOn: false, totalsDefaultOff: true,
+    // Zeile „Bereits erhalten / Offen“ – nur für den jeweiligen Monat
+    paymentsOn: false,
     columns: COLUMNS.map((c) => defaultColumn(c[0])),
   };
 }
@@ -739,6 +741,11 @@ function section(data, cfg) {
     const value = stats.hasTarget ? TimeMath.formatBalance(stats.balanceMinutes, cfg.decimal) : ph || '--';
     infoLines.push(`${label}: ${value}`);
   }
+  // Nur dieser Monat – offene Beträge aus früheren Monaten stehen hier nicht
+  const p = data.pay;
+  if (cfg.paymentsOn && p && p.status !== 'NOTHING') {
+    infoLines.push(p.status === 'SETTLED' ? `Bereits erhalten: bezahlt · Offen: ${Fmt.money(0)}` : `Bereits erhalten: ${Fmt.money(p.receivedCents)} · Offen: ${Fmt.money(p.openCents)}`);
+  }
   const signatures = [];
   if (cfg.signEmployeeOn) signatures.push(cfg.signEmployee.trim() || 'Unterschrift Mitarbeiter/in');
   if (cfg.signSiteOn) signatures.push(cfg.signSite.trim() || 'Unterschrift Einsatzstelle');
@@ -753,3 +760,110 @@ function section(data, cfg) {
     signatures,
   };
 }
+
+// ------------------------------------------------------------------ Zahlungen
+// Gleiches Format und gleiche Rechnung wie in der Android-App. Gespeichert werden nur die Zahlungen und der Startpunkt,
+// die Aufteilung auf Monate wird jedes Mal frisch berechnet. Monate und Tage werden dafür nur gelesen.
+
+/** "2026-11" */
+export const ymKey = (y, m) => `${y}-${String(m).padStart(2, '0')}`;
+export const ymParts = (k) => ({ y: +k.slice(0, 4), m: +k.slice(5, 7) });
+const YM_RE = /^\d{4}-\d{2}$/;
+const DATE_ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export function emptyPayments() {
+  return { version: 1, paidUntil: null, asked: false, marked: [], items: [] };
+}
+
+/** Zahlungen aus Speicher/Backup in feste Form bringen; Unbrauchbares weglassen, IDs reparieren. */
+export function normalizePayments(o) {
+  if (!o || typeof o !== 'object') return emptyPayments();
+  const ym = (v) => (typeof v === 'string' && YM_RE.test(v) ? v : null);
+  const seen = new Set();
+  const items = (Array.isArray(o.items) ? o.items : [])
+    .filter((p) => p && typeof p === 'object' && typeof p.date === 'string' && DATE_ISO_RE.test(p.date)
+      && Number.isInteger(p.amountCents) && p.amountCents > 0)
+    .map((p) => ({ id: Number.isInteger(p.id) ? p.id : 0, date: p.date, amountCents: p.amountCents, note: typeof p.note === 'string' ? p.note : '', target: ym(p.target) }));
+  let next = items.reduce((a, p) => Math.max(a, p.id), 0) + 1;
+  for (const p of items) {
+    if (p.id <= 0 || seen.has(p.id)) p.id = next++;
+    seen.add(p.id);
+  }
+  return {
+    version: 1,
+    paidUntil: ym(o.paidUntil),
+    asked: o.asked === true,
+    marked: [...new Set((Array.isArray(o.marked) ? o.marked : []).map(ym).filter(Boolean))].sort(),
+    items,
+  };
+}
+
+export const Payments = {
+  isSettled(k, d) {
+    return (d.paidUntil != null && k <= d.paidUntil) || d.marked.includes(k);
+  },
+  /**
+   * due: Map "YYYY-MM" -> { cents, lastDay (epochDay) }
+   * Ergebnis: { months: Map key -> {key, dueCents, receivedCents, openCents, status, closed}, shares, totalOpenCents, overpaidCents }
+   * status: SETTLED | PAID | PARTIAL | OPEN | RUNNING | NOTHING
+   */
+  compute(due, d, today, exclude = null) {
+    const keys = [...due.keys()].sort();
+    const eligible = keys.filter((k) => !this.isSettled(k, d) && due.get(k).cents > 0);
+    const open = new Map(eligible.map((k) => [k, due.get(k).cents]));
+    const received = new Map();
+    const shares = new Map();
+    let leftover = 0;
+    const give = (k, want) => {
+      if (!open.has(k)) return 0;
+      const take = Math.min(open.get(k), want);
+      if (take > 0) {
+        open.set(k, open.get(k) - take);
+        received.set(k, (received.get(k) || 0) + take);
+      }
+      return take;
+    };
+    const list = d.items.filter((p) => p.id !== exclude).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id - b.id));
+    for (const p of list) {
+      let rest = p.amountCents;
+      const sh = [];
+      if (p.target) {
+        const got = give(p.target, rest);
+        if (got > 0) sh.push({ key: p.target, cents: got });
+        rest -= got;
+      }
+      // Rest (oder alles bei „Automatisch“): ältester offener Monat zuerst
+      for (const k of eligible) {
+        if (rest <= 0) break;
+        const got = give(k, rest);
+        if (got > 0) sh.push({ key: k, cents: got });
+        rest -= got;
+      }
+      leftover += rest;
+      shares.set(p.id, sh);
+    }
+    const months = new Map();
+    let totalOpen = 0;
+    for (const k of keys) {
+      const { cents, lastDay } = due.get(k);
+      const closed = lastDay < today; // abgeschlossen, wenn der letzte Tag vorbei ist
+      const got = received.get(k) || 0;
+      const settled = this.isSettled(k, d);
+      const status = settled ? 'SETTLED' : cents <= 0 ? 'NOTHING' : got >= cents ? 'PAID' : !closed ? 'RUNNING' : got > 0 ? 'PARTIAL' : 'OPEN';
+      const openCents = settled ? 0 : Math.max(0, cents - got);
+      months.set(k, { key: k, dueCents: cents, receivedCents: got, openCents, status, closed, byHand: settled && d.marked.includes(k) && !(d.paidUntil != null && k <= d.paidUntil) });
+      if (closed) totalOpen += openCents;
+    }
+    return { months, shares, totalOpenCents: totalOpen, overpaidCents: leftover };
+  },
+  /** Offene Monate (abgeschlossen), älteste zuerst */
+  openMonths(r) {
+    return [...r.months.values()].filter((m) => m.closed && m.openCents > 0).sort((a, b) => (a.key < b.key ? -1 : 1));
+  },
+  /** Höchstbetrag für eine neue (oder bearbeitete) Zahlung: alles noch Offene, auch der laufende Monat */
+  maxNewCents(due, d, today, editing = null) {
+    let sum = 0;
+    for (const m of this.compute(due, d, today, editing).months.values()) sum += m.openCents;
+    return sum;
+  },
+};

@@ -1,14 +1,14 @@
 // Dropbox-Backup ohne Server: OAuth mit PKCE, Anmeldung per Code (zuverlässig in Home-Bildschirm-Apps auf dem iPhone).
 // Die App bekommt nur Zugriff auf ihren eigenen Ordner „Apps/<App-Name>“ in Dropbox.
-import { DROPBOX_APP_KEY } from './config.js';
+import { DROPBOX_APP_KEY, IS_TEST, NS } from './config.js';
 import { kvGet, kvSet } from './store.js';
 import { backupFrom, verifyBackup } from './backup.js';
 
-const MAIN_FILE = '/Stundenwerk-Backup.json';
-const HISTORY_DIR = '/Verlauf';
+const MAIN_FILE = IS_TEST ? '/Stundenwerk-Test-Backup.json' : '/Stundenwerk-Backup.json';
+const HISTORY_DIR = IS_TEST ? '/Test-Verlauf' : '/Verlauf';
 // Komprimierte Kopie, die beim Schließen der App gesendet wird, wenn die normale Datei dafür zu groß ist
-const QUICK_FILE = '/Stundenwerk-Nachtrag.json.gz';
-const KEEP_DIR = '/Vorher'; // Stände vor bewusstem Überschreiben/Wiederherstellen (wird nie aufgeräumt)
+const QUICK_FILE = IS_TEST ? '/Stundenwerk-Test-Nachtrag.json.gz' : '/Stundenwerk-Nachtrag.json.gz';
+const KEEP_DIR = IS_TEST ? '/Test-Vorher' : '/Vorher'; // Stände vor bewusstem Überschreiben/Wiederherstellen (wird nie aufgeräumt)
 const KEEPALIVE_MAX = 60000; // Browser senden nach dem Schließen nur kleine Anfragen (rund 64 KB) zu Ende
 
 let auth = null; // { refreshToken, accessToken, expiresAt, account }
@@ -24,7 +24,7 @@ export const connected = () => !!auth?.refreshToken;
 export const account = () => auth?.account || '';
 export const getStatus = () => status;
 
-const MIRROR_KEY = 'stundenwerk-dropbox';
+const MIRROR_KEY = NS + '-dropbox';
 export async function init() {
   try {
     auth = (await kvGet('dropbox')) || null;

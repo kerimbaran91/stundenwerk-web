@@ -1,5 +1,5 @@
-import { ExportBuilder, Fmt, Calc, COLUMNS, columnTitle, normalizeExportConfig } from './core.js';
-import { state, Q, saveExportConfig } from './store.js';
+import { ExportBuilder, Fmt, Calc, COLUMNS, columnTitle, normalizeExportConfig, ymKey } from './core.js';
+import { state, Q, saveExportConfig, payResult } from './store.js';
 import { esc, icon, topbar, toast } from './ui.js';
 import { back } from './nav.js';
 import { buildPdf, safeFileName, loadFonts } from './pdf.js';
@@ -17,7 +17,8 @@ export function exportScreen(root, kind, id) {
     months = Q.monthsOf(id, false);
     title = String(id);
   }
-  const data = months.map((m) => ({ month: m, entries: Q.entriesOf(m.id), profile: Q.profileOf(m) }));
+  const pay = state.payments.asked ? payResult() : null;
+  const data = months.map((m) => ({ month: m, entries: Q.entriesOf(m.id), profile: Q.profileOf(m), pay: pay?.months.get(ymKey(m.year, m.month)) || null }));
   const hasTarget = data.some((d) => d.profile?.targetMinutes > 0);
   const baseName = title.replace(/ /g, '_'); // z. B. November_2026 bzw. 2026
   let cfg = normalizeExportConfig(JSON.parse(JSON.stringify(state.exportConfig)));
@@ -58,6 +59,7 @@ export function exportScreen(root, kind, id) {
         ${sw('highlightWeekends', 'Wochenenden farbig markieren')}
         ${sw('totalWageOn', 'Summe Verdienst anzeigen (unten)')}
         ${sw('totalAllowanceOn', 'Summe Sprit anzeigen (unten)')}
+        ${state.payments.asked ? sw('paymentsOn', 'Bereits erhalten / Offen (nur dieser Monat)') : ''}
       </section>
       <h3 class="section-title">Vorschau</h3>
       <div id="preview" class="preview"></div>

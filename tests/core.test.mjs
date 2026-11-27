@@ -1,5 +1,5 @@
 // Übertragen aus CoreTest.kt der Android-App. Start: node tests/core.test.mjs
-import { TimeMath, Fmt, Calc, Months, ExportBuilder, defaultExportConfig, normalizeExportConfig, RosterParser, Shifts, epochDay, ymd, MINUTES_PER_DAY } from '../js/core.js';
+import { Payments, normalizePayments, TimeMath, Fmt, Calc, Months, ExportBuilder, defaultExportConfig, normalizeExportConfig, RosterParser, Shifts, epochDay, ymd, MINUTES_PER_DAY } from '../js/core.js';
 import { backupFrom, backupTo, verifyBackup } from '../js/backup.js';
 
 let failures = 0;
@@ -340,6 +340,44 @@ check('umlaute bleiben', backupFrom(backupTo({ ...big, entries: [{ ...entries[0]
   check('chat-kopf weiter erkannt', P('17.11.26, 14:03 - Fuat: 20.11. 16-22 Kerim').map((x) => x[0]), [D(2026, 11, 20)]);
   check('doppelte zeile einmal', P('Mo 23.11. 16-2 Kerim\nMo 23.11. 16-2 Kerim').length, 1);
   check('nur erste zeile oben', P('Objekt Nord\nBitte Ausweis mitnehmen\nMo 23.11. 16-2 Kerim')[0][4], 'Objekt Nord');
+}
+
+// --- Zahlungen (gleiche Fälle wie in der Android-App)
+{
+  const today = D(2026, 11, 27);
+  const due = new Map([
+    ['2026-08', { cents: 100000, lastDay: D(2026, 8, 31) }],
+    ['2026-09', { cents: 120000, lastDay: D(2026, 9, 30) }],
+    ['2026-10', { cents: 110000, lastDay: D(2026, 10, 31) }],
+    ['2026-11', { cents: 50000, lastDay: D(2026, 11, 30) }],
+  ]);
+  const start = normalizePayments({ paidUntil: '2026-08', asked: true });
+  const r0 = Payments.compute(due, start, today);
+  check('z offen ohne laufenden', r0.totalOpenCents, 230000);
+  check('z startpunkt grau', r0.months.get('2026-08').status, 'SETTLED');
+  check('z laufend', r0.months.get('2026-11').status, 'RUNNING');
+  const d1 = normalizePayments({ ...start, items: [{ id: 1, date: '2026-10-15', amountCents: 150000 }] });
+  const r1 = Payments.compute(due, d1, today);
+  check('z auto sep', r1.months.get('2026-09').status, 'PAID');
+  check('z auto okt teil', [r1.months.get('2026-10').status, r1.months.get('2026-10').receivedCents], ['PARTIAL', 30000]);
+  check('z auto offen', r1.totalOpenCents, 80000);
+  check('z anteile', r1.shares.get(1), [{ key: '2026-09', cents: 120000 }, { key: '2026-10', cents: 30000 }]);
+  const d2 = normalizePayments({ ...start, items: [{ id: 1, date: '2026-11-02', amountCents: 150000, target: '2026-10' }] });
+  check('z hand', Payments.compute(due, d2, today).shares.get(1), [{ key: '2026-10', cents: 110000 }, { key: '2026-09', cents: 40000 }]);
+  const r3 = Payments.compute(due, normalizePayments({ ...start, marked: ['2026-09'] }), today);
+  check('z markiert', [r3.months.get('2026-09').status, r3.totalOpenCents], ['SETTLED', 110000]);
+  check('z max', Payments.maxNewCents(due, d1, today), 130000);
+  check('z max beim bearbeiten', Payments.maxNewCents(due, d1, today, 1), 280000);
+  const due4 = new Map(due); due4.set('2026-09', { cents: 0, lastDay: D(2026, 9, 30) });
+  check('z zu viel', Payments.compute(due4, normalizePayments({ ...start, items: [{ id: 1, date: '2026-11-27', amountCents: 300000 }] }), today).overpaidCents, 140000);
+  const r5 = Payments.compute(due, normalizePayments({ ...start, items: [{ id: 1, date: '2026-11-27', amountCents: 280000 }] }), today);
+  check('z alles bezahlt', [r5.totalOpenCents, r5.months.get('2026-11').status], [0, 'PAID']);
+  check('z normalisieren', normalizePayments({ items: [{ id: 1, date: '2026-1-1', amountCents: 5 }, { id: 1, date: '2026-01-01', amountCents: 5 }, { id: 1, date: '2026-01-02', amountCents: 7.5 }, { id: 1, date: '2026-01-03', amountCents: 9, target: 'x' }] }).items, [{ id: 1, date: '2026-01-01', amountCents: 5, note: '', target: null }, { id: 2, date: '2026-01-03', amountCents: 9, note: '', target: null }]);
+  // Backup: Zahlungen hin und zurück, alte Backups ohne Zahlungen
+  const data = { profiles: [], months: [], entries: [], exportConfig: null, settings: {}, payments: d2 };
+  check('z backup', backupFrom(backupTo(data)).payments, d2);
+  check('z backup alt', backupFrom(backupTo({ ...data, payments: undefined })).payments, null);
+  check('z verify', verifyBackup(backupTo(data), data).entries, 0);
 }
 
 if (failures) { console.log(`${failures} Prüfung(en) fehlgeschlagen`); process.exit(1); }

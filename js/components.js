@@ -12,7 +12,7 @@ export function summaryBar(st, decimal) {
 }
 
 /** Karte für Jahr oder Monat */
-export function statsCard({ title, subtitle = '', st, decimal, act, badge = '', menu = '' }) {
+export function statsCard({ title, subtitle = '', st, decimal, act, badge = '', menu = '', extra = '' }) {
   return `<div class="card stats ${badge ? 'is-next' : ''}" data-act="${esc(act)}">
     <div class="row top">
       <div class="grow">
@@ -32,6 +32,7 @@ export function statsCard({ title, subtitle = '', st, decimal, act, badge = '', 
       <div class="tile"><span>Stunden</span><b>${TimeMath.formatDuration(st.workedMinutes, decimal)}</b></div>
     </div>
     ${st.hasTarget ? `<div class="card-sub">Über-/Minusstunden: <b>${TimeMath.formatBalance(st.balanceMinutes, decimal)}</b></div>` : ''}
+    ${extra}
   </div>`;
 }
 

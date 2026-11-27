@@ -1,5 +1,7 @@
-import { Calc, Fmt, Months, Shifts, Search, nowStamp, todayDay } from './core.js';
-import { state, Q, load, onChange, onSaveError, deleteMonth, saveSettings, saveProblem } from './store.js';
+import { Calc, Fmt, Months, Shifts, Search, nowStamp, todayDay, ymKey } from './core.js';
+import { state, Q, load, onChange, onSaveError, deleteMonth, saveSettings, saveProblem, payResult } from './store.js';
+import { paymentsScreen, paymentEditScreen, openTotalCard, openMonthsDialog, payStatusLine, startPointSheet, markMenuItem, applyMark } from './payments.js';
+import { IS_TEST } from './config.js';
 import * as Dropbox from './dropbox.js';
 import { esc, icon, topbar, actionSheet, confirmDialog, toast } from './ui.js';
 import { summaryBar, statsCard, dayCard, nextShiftCard, emptyState, fab } from './components.js';
@@ -23,12 +25,13 @@ function homeScreen() {
   const total = Calc.sum(state.months.map((m) => Calc.monthStats(m, Q.entriesOf(m.id), Q.profileOf(m))));
   root.innerHTML = `
     ${topbar({
-      title: 'Stundenwerk',
+      title: IS_TEST ? 'Stundenwerk TEST' : 'Stundenwerk',
       actions: `<button class="iconbtn" data-act="search" aria-label="Suche">${icon('search')}</button>
                 <button class="iconbtn" data-act="homemenu" aria-label="Mehr">${icon('more')}</button>`,
     })}
     <main class="content">
       ${backupBanner()}
+      ${state.payments.asked && years.length ? openTotalCard(payResult()) : ''}
       ${!years.length ? emptyState('Noch keine Einträge', 'Tippe unten auf +, um deinen ersten Monat anzulegen – oder füge über ⋯ → „Dienstplan einfügen“ deinen Dienstplan ein. Stundenlohn und Spritpauschale stellst du unter Einstellungen → Standardwerte ein.') : ''}
       ${next ? nextShiftCard(next, Shifts.label(next, now), Q.month(next.monthId), s.decimalHours) : ''}
       ${years.map((y) => {
@@ -39,7 +42,7 @@ function homeScreen() {
     </main>
     ${fab('fabmenu:month:' + new Date().getFullYear(), 'Hinzufügen')}
     ${state.months.length ? summaryBar(total, s.decimalHours) : ''}`;
-  return { homemenu: () => appMenu() };
+  return { homemenu: () => appMenu(), payopen: () => openMonthsDialog() };
 }
 
 /** Menü ⋯ (Startseite und Jahresansicht) */
@@ -48,11 +51,13 @@ async function appMenu(extra = []) {
   const v = await actionSheet('', [
     ...extra,
     { label: 'Dienstplan einfügen', value: 'roster' },
+    { label: 'Zahlungen', value: 'payments' },
     { label: 'In Dateien / iCloud sichern', value: 'filebackup' },
     { label: s.newestFirst ? 'Älteste zuerst anzeigen' : 'Neueste zuerst anzeigen', value: 'sort' },
     { label: 'Einstellungen & Backup', value: 'settings' },
   ]);
   if (v === 'roster') go('roster');
+  if (v === 'payments') go('payments');
   if (v === 'settings') go('settings');
   if (v === 'filebackup') fileBackupAction();
   if (v === 'sort') { await saveSettings({ newestFirst: !s.newestFirst }); render(); }
@@ -71,6 +76,7 @@ function yearScreen(year) {
   const now = nowStamp();
   const next = Shifts.next(state.entries, now);
   const st = Calc.sum(months.map((m) => Calc.monthStats(m, Q.entriesOf(m.id), Q.profileOf(m))));
+  const pay = state.payments.asked ? payResult() : null;
   root.innerHTML = `
     ${topbar({
       title: String(year), back: true,
@@ -80,6 +86,7 @@ function yearScreen(year) {
     })}
     <main class="content">
       ${backupBanner()}
+      ${pay ? openTotalCard(pay) : ''}
       ${next ? nextShiftCard(next, Shifts.label(next, now), Q.month(next.monthId), s.decimalHours) : ''}
       ${!months.length ? (state.months.length ? emptyState(`Keine Monate in ${year}`, 'Tippe auf +, um einen Monat anzulegen.')
         : emptyState('Noch keine Einträge', 'Tippe unten auf +, um deinen ersten Monat anzulegen oder deinen Dienstplan einzufügen. Stundenlohn und Spritpauschale stellst du unter ⋯ → Einstellungen → Standardwerte ein. Neues iPhone? Unter Einstellungen Dropbox verbinden und wiederherstellen.')) : ''}
@@ -91,12 +98,14 @@ function yearScreen(year) {
         act: `month:${m.id}`,
         menu: `monthmenu:${m.id}`,
         badge: next && next.monthId === m.id ? 'Nächste Schicht · ' + Shifts.label(next, now) : '',
+        extra: pay ? payStatusLine(pay.months.get(ymKey(m.year, m.month))) : '',
       })).join('')}
     </main>
     ${fab('fabmenu:month:' + year, 'Hinzufügen')}
     ${months.length ? summaryBar(st, s.decimalHours) : ''}`;
   return {
     back: () => back(''),
+    payopen: () => openMonthsDialog(),
     exportyear: () => go(`export/year/${year}`),
     async yearmenu() {
       if ((await appMenu([{ label: 'Alle Jahre anzeigen', value: 'years' }])) === 'years') back('');
@@ -135,6 +144,7 @@ function monthScreen(id, ctx) {
         <button class="iconbtn" data-act="monthmenu:${id}" aria-label="Mehr">${icon('more')}</button>`,
     })}
     <main class="content">
+      ${monthPayBlock(month)}
       ${ctx.searching ? `<input class="search" id="q" type="search" placeholder="Suchen: Tätigkeit, Notiz, Datum …" value="${esc(ctx.query || '')}">` : ''}
       <div id="results" class="results">${results()}</div>
     </main>
@@ -165,6 +175,14 @@ function monthScreen(id, ctx) {
     togglesearch: () => { ctx.searching = !ctx.searching; ctx.focusSearch = ctx.searching; if (!ctx.searching) ctx.query = ''; render(); },
     exportmonth: () => go(`export/month/${id}`),
   };
+}
+
+/** Im Monat: Status + Soll / Erhalten / Offen */
+function monthPayBlock(month) {
+  if (!state.payments.asked) return '';
+  const p = payResult().months.get(ymKey(month.year, month.month));
+  if (!p || p.status === 'NOTHING') return '';
+  return `<div class="month-pay">${payStatusLine(p)}${p.status !== 'SETTLED' ? `<div class="small">Soll ${Fmt.money(p.dueCents)} · Erhalten ${Fmt.money(p.receivedCents)} · Offen ${Fmt.money(p.openCents)}</div>` : ''}</div>`;
 }
 
 function searchScreen(ctx) {
@@ -204,12 +222,16 @@ async function monthMenu(id) {
     { label: 'Monat bearbeiten', value: 'edit' },
     { label: 'Teilen (PDF)', value: 'export' },
     { label: 'Dienstplan einfügen', value: 'roster' },
+    ...[markMenuItem(m)].filter(Boolean),
+    ...(state.payments.asked ? [{ label: 'Zahlungen', value: 'payments' }] : []),
     { label: state.settings.monthColumns === 2 ? 'Einspaltige Ansicht' : 'Zweispaltige Ansicht', value: 'cols' },
     { label: 'Monat löschen', value: 'delete', danger: true },
   ]);
   if (v === 'edit') go(`month-edit/${id}`);
   if (v === 'export') go(`export/month/${id}`);
   if (v === 'roster') go('roster');
+  if (v === 'payments') go('payments');
+  if (v === 'mark' || v === 'unmark') { await applyMark(m, v); render(); }
   if (v === 'cols') { await saveSettings({ monthColumns: state.settings.monthColumns === 2 ? 1 : 2 }); render(); }
   if (v === 'delete') {
     const n = Q.entriesOf(id).length;
@@ -278,7 +300,7 @@ export function render() {
   if (fresh && ctx._formScreen) delete ctx._formScreen;
 
   // Formular-Seiten werden nur einmal aufgebaut (sonst gingen Eingaben verloren)
-  const formRoutes = ['day', 'month-edit', 'roster', 'export', 'settings'];
+  const formRoutes = ['day', 'month-edit', 'roster', 'export', 'settings', 'payment'];
   if (!fresh && formRoutes.includes(r[0])) return;
 
   document.querySelectorAll('.modal-wrap, .sheet-wrap, .fab-menu-wrap').forEach((x) => fresh && x.remove());
@@ -293,6 +315,8 @@ export function render() {
       case 'export': handlers = exportScreen(root, r[1], +r[2]); break;
       case 'settings': handlers = settingsScreen(root); break;
       case 'search': handlers = searchScreen(ctx); break;
+      case 'payments': handlers = paymentsScreen(root); break;
+      case 'payment': handlers = paymentEditScreen(root, r[1] === 'new' ? 0 : +r[1]); break;
       default: go('', { replace: true }); return;
     }
   } catch (e) {
@@ -396,6 +420,11 @@ async function boot() {
   const y = atHome ? startYear() : null;
   start(y ? 'year/' + y : null);
   installHint();
+  if (IS_TEST) document.title = 'Stundenwerk TEST';
+  // Beim ersten Öffnen nach dem Update: Startpunkt für Zahlungen erfragen (nur wenn schon Monate da sind)
+  if (state.months.length && !state.payments.asked) {
+    setTimeout(async () => { if (await startPointSheet({ later: true })) render(); }, 400);
+  }
 }
 
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {

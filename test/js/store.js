@@ -1,5 +1,5 @@
 // Speicher im Browser (IndexedDB). Alle Daten liegen nur auf dem Gerät – Sicherung über Dropbox / Dateien.
-import { Months, Calc, normalizeExportConfig, defaultExportConfig, ymd, epochDay, daysInMonth, emptyPayments, normalizePayments, ymKey, Payments, todayDay } from './core.js';
+import { Months, Calc, TimeMath, normalizeExportConfig, defaultExportConfig, ymd, epochDay, daysInMonth, emptyPayments, normalizePayments, ymKey, Payments, todayDay } from './core.js';
 import { NS } from './config.js';
 
 // Test-Version (…/test/) hat einen eigenen Speicher und berührt die echten Daten nie
@@ -399,4 +399,18 @@ export async function setMarked(k, paid) {
   const set = new Set(state.payments.marked);
   if (paid) set.add(k); else set.delete(k);
   await savePayments({ ...state.payments, marked: [...set] });
+}
+
+/** Voraussichtlicher Lohn (ohne Sprit) der ausgewählten Dienstplan-Schichten – mit dem Stundenlohn wie beim Eintragen. */
+export function previewWageCents(shifts) {
+  const latest = Q.latestMonth();
+  const profile = Q.profile();
+  let sum = 0;
+  for (const s of shifts) {
+    const month = state.months.filter((m) => Months.contains(m, s.date)).sort((a, b) => Months.hasCustomPeriod(b) - Months.hasCustomPeriod(a))[0];
+    const rate = month ? month.hourlyRate : profile?.hourlyRate > 0 ? profile.hourlyRate : latest?.hourlyRate ?? 0;
+    const minutes = Math.max(0, TimeMath.spanMinutes(s.startMinutes, s.endMinutes) - (profile?.defaultBreak || 0));
+    sum += Calc.wageCents(minutes, rate);
+  }
+  return sum;
 }

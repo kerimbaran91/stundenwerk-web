@@ -1,7 +1,7 @@
 // Offline-Betrieb: alle App-Dateien werden zwischengespeichert. Bei jeder neuen Version VERSION erhöhen.
 // Test-Version (…/test/) hat eigene Zwischenspeicher und löscht nie die der echten App (und umgekehrt)
 const PREFIX = self.location.pathname.includes('/test/') ? 'stundenwerk-test-v' : 'stundenwerk-v';
-const VERSION = PREFIX + '1.5.0';
+const VERSION = PREFIX + '1.5.1';
 const FILES = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/core.js', 'js/store.js', 'js/backup.js', 'js/dropbox.js', 'js/config.js', 'js/ui.js', 'js/nav.js',

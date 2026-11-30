@@ -1,5 +1,5 @@
 import { RosterParser, TimeMath, Fmt, Calc, isoDate, parseIsoDate } from './core.js';
-import { state, saveSettings, importShifts } from './store.js';
+import { state, saveSettings, importShifts, previewWageCents } from './store.js';
 import { esc, icon, topbar, dialog, toast } from './ui.js';
 import { back } from './nav.js';
 
@@ -90,7 +90,8 @@ export function rosterScreen(root) {
     $('bar').hidden = !result.shifts.length;
     const hours = chosen.reduce((a, s) => a + TimeMath.workedMinutes(s.startMinutes, s.endMinutes, 0), 0);
     const sprit = chosen.reduce((a, s) => a + Calc.cents(s.allowance), 0);
-    $('bar-info').textContent = `${chosen.length} ausgewählt · ${TimeMath.formatDuration(hours, decimal)} Std.` + (sprit ? ` · Sprit ${Fmt.money(sprit)}` : '');
+    const wage = previewWageCents(chosen);
+    $('bar-info').textContent = `${chosen.length} ausgewählt · ${TimeMath.formatDuration(hours, decimal)} Std. · ${Fmt.money(wage)}` + (sprit ? ` + ${Fmt.money(sprit)} Sprit` : '');
     $('b-import').textContent = chosen.length === 1 ? '1 Schicht eintragen' : `${chosen.length} Schichten eintragen`;
     $('b-import').disabled = !chosen.length;
     root.querySelector('main').classList.toggle('with-bar', !$('bar').hidden);

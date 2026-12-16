@@ -1,6 +1,6 @@
 import { Calc, Fmt, Months, Shifts, Search, nowStamp, todayDay, ymKey } from './core.js';
 import { state, Q, load, onChange, onSaveError, deleteMonth, saveSettings, saveProblem, payResult } from './store.js';
-import { paymentsScreen, paymentEditScreen, openTotalCard, openMonthsDialog, payStatusLine, startPointSheet, markMenuItem, applyMark } from './payments.js';
+import { paymentsScreen, paymentEditScreen, openTotalCard, openTotalSetupCard, openMonthsDialog, payStatusLine, startPointSheet, markMenuItem, applyMark } from './payments.js';
 import { IS_TEST } from './config.js';
 import * as Dropbox from './dropbox.js';
 import { esc, icon, topbar, actionSheet, confirmDialog, toast } from './ui.js';
@@ -31,7 +31,7 @@ function homeScreen() {
     })}
     <main class="content">
       ${backupBanner()}
-      ${state.payments.asked && years.length ? openTotalCard(payResult()) : ''}
+      ${years.length ? (state.payments.asked ? openTotalCard(payResult()) : openTotalSetupCard()) : ''}
       ${!years.length ? emptyState('Noch keine Einträge', 'Tippe unten auf +, um deinen ersten Monat anzulegen – oder füge über ⋯ → „Dienstplan einfügen“ deinen Dienstplan ein. Stundenlohn und Spritpauschale stellst du unter Einstellungen → Standardwerte ein.') : ''}
       ${next ? nextShiftCard(next, Shifts.label(next, now), Q.month(next.monthId), s.decimalHours) : ''}
       ${years.map((y) => {
@@ -42,7 +42,12 @@ function homeScreen() {
     </main>
     ${fab('fabmenu:month:' + new Date().getFullYear(), 'Hinzufügen')}
     ${state.months.length ? summaryBar(total, s.decimalHours) : ''}`;
-  return { homemenu: () => appMenu(), payopen: () => openMonthsDialog() };
+  return { homemenu: () => appMenu(), payopen: () => openMonthsDialog(), paysetup: () => paySetup() };
+}
+
+/** Karte „Offene Beträge – Startpunkt festlegen“ angetippt */
+async function paySetup() {
+  if (await startPointSheet()) render();
 }
 
 /** Menü ⋯ (Startseite und Jahresansicht) */
@@ -86,7 +91,7 @@ function yearScreen(year) {
     })}
     <main class="content">
       ${backupBanner()}
-      ${pay ? openTotalCard(pay) : ''}
+      ${pay ? openTotalCard(pay) : (state.months.length ? openTotalSetupCard() : '')}
       ${next ? nextShiftCard(next, Shifts.label(next, now), Q.month(next.monthId), s.decimalHours) : ''}
       ${!months.length ? (state.months.length ? emptyState(`Keine Monate in ${year}`, 'Tippe auf +, um einen Monat anzulegen.')
         : emptyState('Noch keine Einträge', 'Tippe unten auf +, um deinen ersten Monat anzulegen oder deinen Dienstplan einzufügen. Stundenlohn und Spritpauschale stellst du unter ⋯ → Einstellungen → Standardwerte ein. Neues iPhone? Unter Einstellungen Dropbox verbinden und wiederherstellen.')) : ''}
@@ -106,6 +111,7 @@ function yearScreen(year) {
   return {
     back: () => back(''),
     payopen: () => openMonthsDialog(),
+    paysetup: () => paySetup(),
     exportyear: () => go(`export/year/${year}`),
     async yearmenu() {
       if ((await appMenu([{ label: 'Alle Jahre anzeigen', value: 'years' }])) === 'years') back('');
@@ -438,13 +444,31 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
       bar.onclick = () => { saveScroll(); (reg.waiting || w).postMessage('skipWaiting'); };
       document.body.appendChild(bar);
     };
-    // Neue Version wurde schon früher geladen, aber noch nicht übernommen -> Hinweis wieder zeigen
-    if (reg.waiting && navigator.serviceWorker.controller) showUpdate(reg.waiting);
+    // Auf dem iPhone (Home-Bildschirm-App) kam der Hinweis oft gar nicht – dann blieb eine alte Version hängen.
+    // Deshalb: Update direkt nach dem Öffnen automatisch übernehmen, aber nur, wenn gerade kein Formular,
+    // Menü oder Dialog offen ist (sonst gingen Eingaben verloren) – dann wie bisher der Hinweis zum Antippen.
+    let openedAt = Date.now();
+    const FORM_ROUTES = ['day', 'month-edit', 'roster', 'export', 'settings', 'payment'];
+    const quiet = () => {
+      const r0 = location.hash.replace(/^#\/?/, '').split('/')[0];
+      return !FORM_ROUTES.includes(r0) && !document.querySelector('.modal-wrap, .sheet-wrap, .fab-menu-wrap');
+    };
+    const applyUpdate = (w) => {
+      if (Date.now() - openedAt < 30000 && quiet()) { saveScroll(); w.postMessage('skipWaiting'); }
+      else showUpdate(w);
+    };
+    // Neue Version wurde schon früher geladen, aber noch nicht übernommen -> jetzt übernehmen bzw. Hinweis zeigen
+    if (reg.waiting && navigator.serviceWorker.controller) applyUpdate(reg.waiting);
     reg.addEventListener('updatefound', () => {
       const w = reg.installing;
       w?.addEventListener('statechange', () => {
-        if (w.state === 'installed' && navigator.serviceWorker.controller) showUpdate(w);
+        if (w.state === 'installed' && navigator.serviceWorker.controller) applyUpdate(w);
       });
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) return;
+      openedAt = Date.now();
+      if (reg.waiting && navigator.serviceWorker.controller) applyUpdate(reg.waiting);
     });
     let reloading = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {

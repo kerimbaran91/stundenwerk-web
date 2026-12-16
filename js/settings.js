@@ -99,7 +99,11 @@ export function backupBanner() {
   const s = state.settings;
   const parts = [`<div id="dbx-home">${dropboxHome()}</div>`];
   const days = s.backupReminderDays;
-  const due = days > 0 && state.entries.length && s.lastChangeAt > s.lastFileBackupAt &&
+  // Sichert Dropbox zuverlässig, ist die Erinnerung an Dateien/iCloud überflüssig. Sie kommt nur ohne Dropbox
+  // oder wenn die Dropbox-Sicherung gerade nicht klappt (Fehler, pausiert, noch nie gesichert).
+  const dbx = Dropbox.connected() ? Dropbox.getStatus() : null;
+  const dropboxOk = !!(dbx && !dbx.blocked && !dbx.lastError && dbx.lastUploadAt);
+  const due = days > 0 && !dropboxOk && state.entries.length && s.lastChangeAt > s.lastFileBackupAt &&
     Date.now() - (s.lastFileBackupAt || s.firstChangeAt || Date.now()) > days * 86400000 && Date.now() > (s.snoozeUntil || 0);
   if (due) {
     parts.push(`<div class="banner" id="backup-banner">

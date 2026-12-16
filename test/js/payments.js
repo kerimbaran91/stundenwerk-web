@@ -28,6 +28,14 @@ export function payStatusLine(p) {
   return `<div class="pay-line ${STATUS_CLASS[p.status]}">${p.status === 'SETTLED' ? icon('check', 'tiny') : '<span class="pay-dot"></span>'}<span>${esc(statusText(p))}</span></div>`;
 }
 
+/** Oben in der Übersicht, solange der Startpunkt fehlt: Karte bleibt sichtbar und fragt beim Antippen nach */
+export function openTotalSetupCard() {
+  return `<div class="card pay-total" data-act="paysetup">
+    <div class="pay-line open big"><span class="pay-dot"></span><b>Offene Beträge</b></div>
+    <div class="card-sub">Startpunkt festlegen – antippen</div>
+  </div>`;
+}
+
 /** Oben in der Übersicht: „Insgesamt offen: X €“ */
 export function openTotalCard(r) {
   const open = r.totalOpenCents;
